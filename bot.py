@@ -28,7 +28,6 @@ log = logging.getLogger("neya")
 COMMANDS = [
     BotCommand(command="start", description="начать разговор"),
     BotCommand(command="help", description="что я умею"),
-    BotCommand(command="memory", description="что я помню"),
     BotCommand(command="remember", description="запомнить факт"),
     BotCommand(command="forget", description="стереть историю чата"),
     BotCommand(command="limit", description="остаток запросов на сегодня"),

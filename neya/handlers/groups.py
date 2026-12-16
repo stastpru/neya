@@ -79,15 +79,6 @@ async def group_limit(message: Message) -> None:
     await message.reply(f"У тебя сегодня {state.remaining} из {state.limit} запросов.")
 
 
-@router.message(F.chat.type.in_({"group", "supergroup"}), Command("memory"))
-async def group_memory(message: Message) -> None:
-    rows = await repo.list_memories("chat", message.chat.id, limit=10)
-    if not rows:
-        await message.reply("Про этот чат пока ничего не запомнила.")
-        return
-    await message.reply("Помню про этот чат:\n" + "\n".join(f"• {r.content}" for r in rows)[:3500])
-
-
 @router.message(F.chat.type.in_({"group", "supergroup"}), Command("remember"))
 async def group_remember(message: Message, command: CommandObject) -> None:
     payload = (command.args or "").strip()

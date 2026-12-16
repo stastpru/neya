@@ -23,12 +23,11 @@ router.message.filter(F.chat.type == ChatType.PRIVATE)
 GREETING = (
     "Привет, я Нея. Живая собеседница, а не справочная: помню, о чём мы говорили, "
     "и умею болтать без анкеты.\n\n"
-    "Можешь просто написать что угодно. Команды: /help, /memory, /reset, /limit."
+    "Можешь просто написать что угодно. Команды: /help, /reset, /limit."
 )
 HELP = (
     "Что я умею:\n"
     "• болтать и помнить контекст — просто пиши\n"
-    "• /memory — что я о тебе помню\n"
     "• /remember <факт> — запомнить навсегда\n"
     "• /forget — стереть историю и память этого чата\n"
     "• /limit — остаток запросов на сегодня\n"
@@ -61,21 +60,6 @@ async def cmd_limit(message: Message) -> None:
     await message.answer(
         f"Сегодня использовано {state.used} из {state.limit}. Осталось: {state.remaining}."
     )
-
-
-@router.message(Command("memory"))
-async def cmd_memory(message: Message) -> None:
-    chat_rows = await repo.list_memories("chat", message.chat.id, limit=12)
-    global_rows = await repo.list_memories("global", None, limit=6)
-    if not chat_rows and not global_rows:
-        await message.answer("Пока ничего важного не запомнила. Всё впереди.")
-        return
-    parts = ["Вот что у меня в памяти:"]
-    if chat_rows:
-        parts.append("\nЭтот чат:\n" + "\n".join(f"• {row.content}" for row in chat_rows))
-    if global_rows:
-        parts.append("\nО людях:\n" + "\n".join(f"• {row.content}" for row in global_rows))
-    await message.answer("\n".join(parts)[:3900])
 
 
 @router.message(Command("remember"))
