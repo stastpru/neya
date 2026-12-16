@@ -1,0 +1,13 @@
+{
+  "name": "neya",
+  "templateId": "bot_aiogram",
+  "agent": {
+    "profile": "light",
+    "planApproval": true,
+    "askUser": true
+  },
+  "devServerCommand": ". venv/bin/activate && set -a && source .env && set +a && venv/bin/python bot.py",
+  "scripts": {
+    "dev": ". venv/bin/activate && set -a && source .env && set +a && venv/bin/python bot.py"
+  }
+}
