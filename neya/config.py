@@ -53,11 +53,15 @@ class Settings(BaseSettings):
     admin_login: str = "admin"
     admin_password: str = "change-me"
 
-    # Стриминг ответа (черновики) и rich-сообщения
-    streaming: bool = True
-    stream_interval: float = 1.0
+    # Rich-сообщения (markdown) для длинных ответов
     rich_messages: bool = True
     rich_min_chars: int = 320
+    # Ответ несколькими сообщениями подряд (модель решает сама, маркер [[msg]])
+    multi_message: bool = True
+    multi_message_max: int = 3
+    multi_message_pause: float = 1.2
+    # Скилл связи с админом: кулдаун в секундах на одного пользователя
+    contact_admin_cooldown: int = 120
 
     # Сетевые скиллы: web_fetch и github_api
     web_timeout: int = 15

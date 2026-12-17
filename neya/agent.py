@@ -12,20 +12,18 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from neya.db import repo
 from neya.config import get_settings
 from neya.llm import LLMClient, LLMError, get_llm, openai_tools
 from neya.memory import gather_memories
+from neya.multimsg import strip_markers
 from neya.prompt import build_system_prompt, build_user_message
 from neya.skills import registry
 from neya.skills.base import SkillContext
 
 log = logging.getLogger(__name__)
-
-# колбэк стриминга: получает накопленный текст ответа целиком
-OnDelta = Callable[[str], Awaitable[None]]
 
 MAX_TOOL_ROUNDS = 3
 MAX_USER_CHARS = 500
@@ -54,6 +52,8 @@ class AgentRequest:
     history_name: str | None = None
     # не писать этот ход в историю (повторно уже сохранён пассивным контекстом)
     save_history: bool = True
+    # бот нужен скиллам, которые отправляют сообщения сами (например, связь с админом)
+    bot: Any = None
 
 
 @dataclass
@@ -68,8 +68,8 @@ class Agent:
     def __init__(self, llm: LLMClient | None = None) -> None:
         self.llm = llm or get_llm()
 
-    async def respond(self, req: AgentRequest, on_delta: OnDelta | None = None) -> AgentReply:
-        """Ответ агента. on_delta — колбэк стриминга (накопленный текст целиком)."""
+    async def respond(self, req: AgentRequest) -> AgentReply:
+        """Ответ агента: собрать контекст, дать инструменты, вернуть готовый текст."""
         settings = get_settings()
         query = req.text or ""
         local_mem, global_mem, used_ids = await gather_memories(
@@ -89,6 +89,7 @@ class Agent:
             global_memories=global_mem,
             extra_persona=req.extra_persona,
             tool_names=registry.names() if use_tools else (),
+            multi_message=settings.multi_message and req.mode != "comment",
         )
 
         messages: list[dict] = [{"role": "system", "content": system_prompt}]
@@ -112,21 +113,12 @@ class Agent:
         text = ""
         try:
             for _ in range(MAX_TOOL_ROUNDS if use_tools else 1):
-                if on_delta is not None:
-                    result = await self.llm.stream_chat(
-                        messages,
-                        on_delta=on_delta,
-                        tools=tool_schemas or None,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                    )
-                else:
-                    result = await self.llm.chat(
-                        messages,
-                        tools=tool_schemas or None,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                    )
+                result = await self.llm.chat(
+                    messages,
+                    tools=tool_schemas or None,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
                 calls += 1
                 total_prompt += result.prompt_tokens
                 total_completion += result.completion_tokens
@@ -157,6 +149,7 @@ class Agent:
                     username=req.username,
                     is_admin=req.is_admin,
                     message_text=req.text,
+                    bot=req.bot,
                 )
                 for tc in result.tool_calls:
                     args = _parse_args(tc.function.arguments)
@@ -170,7 +163,7 @@ class Agent:
         if not text:
             text = FALLBACK_TEXT
 
-        await repo.add_message(req.chat_id, "assistant", text, name="Нея")
+        await repo.add_message(req.chat_id, "assistant", strip_markers(text), name="Нея")
         return AgentReply(
             text=text, tool_calls=calls, prompt_tokens=total_prompt, completion_tokens=total_completion
         )

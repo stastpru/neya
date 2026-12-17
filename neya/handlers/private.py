@@ -120,13 +120,12 @@ async def cmd_unknown(message: Message) -> None:
 @router.message(F.text | F.caption)
 async def chat(message: Message) -> None:
     await register_activity(message)
-    # stream=True — живой черновик ответа (send_message_draft), rich=True — rich-сообщения
+    # rich=True — длинные ответы уходят rich-сообщением (markdown), короткие — обычным текстом
     await answer_with_agent(
         message,
         mode="private",
         scope="private",
         text=extract_text(message),
-        stream=True,
         rich=True,
     )
 

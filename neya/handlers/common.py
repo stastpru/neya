@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import random
 import re
 from typing import Iterable
 
 from aiogram import Bot
-from aiogram.enums import ChatAction, ChatType
+from aiogram.enums import ChatAction
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message, ReplyParameters
 
@@ -18,6 +19,7 @@ from neya.config import get_settings
 from neya.db import repo
 from neya.limits import check_user, consume, is_limited
 from neya.memory import reflect
+from neya.multimsg import split_reply
 from neya.richtext import build_rich_message, looks_rich
 
 log = logging.getLogger(__name__)
@@ -151,7 +153,7 @@ async def _send_rich(message: Message, text: str) -> Message | None:
         return None
 
 
-async def send_long(message: Message, text: str, *, rich: bool | None = None) -> Message | None:
+async def send_long(message: Message, text: str, *, rich: bool | None = None, as_reply: bool = True) -> Message | None:
     """Ответ с разбивкой на части; при возможности — одним rich-сообщением."""
     text = (text or "").strip()
     if not text:
@@ -167,70 +169,21 @@ async def send_long(message: Message, text: str, *, rich: bool | None = None) ->
     last: Message | None = None
     for index, chunk in enumerate(chunks):
         payload = md_to_html(chunk)
+        reply_here = as_reply and index == 0
         try:
-            if index == 0:
+            if reply_here:
                 last = await message.reply(payload, parse_mode="HTML")
             else:
                 last = await message.answer(payload, parse_mode="HTML")
         except TelegramBadRequest:
             # разметка не распарсилась — отправляем как есть
-            if index == 0:
+            if reply_here:
                 last = await message.reply(chunk, parse_mode=None)
             else:
                 last = await message.answer(chunk, parse_mode=None)
         except Exception:  # noqa: BLE001 — fallback без реплая
             last = await message.answer(chunk, parse_mode=None)
     return last
-
-
-class DraftStreamer:
-    """Живой черновик ответа в личке через bot.send_message_draft().
-
-    Черновик не является сообщением: он исчезает, когда бот присылает финальный
-    ответ. Поэтому стрим — это только «печатает вслух», история не засоряется.
-    """
-
-    def __init__(
-        self,
-        bot: Bot,
-        chat_id: int,
-        *,
-        interval: float = 1.0,
-        limit: int = MAX_TG_LEN,
-    ) -> None:
-        import random
-
-        self._bot = bot
-        self._chat_id = chat_id
-        self._draft_id = random.randint(1, 2**31 - 1)
-        self._interval = max(0.4, float(interval))
-        self._limit = limit
-        self._last_at = 0.0
-        self._last_text = ""
-        self.failed = False
-
-    async def push(self, text: str) -> None:
-        """Обновить черновик (вызывается агентом на каждом куске текста)."""
-        if self.failed:
-            return
-        text = (text or "").strip()[: self._limit]
-        if not text or text == self._last_text:
-            return
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        if now - self._last_at < self._interval:
-            return
-        self._last_at = now
-        self._last_text = text
-        try:
-            await self._bot.send_message_draft(
-                chat_id=self._chat_id,
-                draft_id=self._draft_id,
-                text=text,
-            )
-        except Exception:  # noqa: BLE001 — стриминг не критичен
-            self.failed = True
-            log.info("черновики недоступны — отвечу обычным сообщением", exc_info=True)
 
 
 def md_to_html(text: str) -> str:
@@ -286,7 +239,6 @@ async def answer_with_agent(
     use_history: bool = True,
     use_tools: bool = True,
     typing: bool = True,
-    stream: bool = False,
     rich: bool | None = None,
     history_text: str | None = None,
     history_name: str | None = None,
@@ -343,16 +295,14 @@ async def answer_with_agent(
         history_text=history_text,
         history_name=history_name,
         save_history=save_history,
+        bot=message.bot,
     )
 
     async with chat_lock(chat_id):
-        streamer: DraftStreamer | None = None
-        if stream and settings.streaming and message.chat.type == ChatType.PRIVATE:
-            streamer = DraftStreamer(bot, chat_id, interval=settings.stream_interval)
         try:
-            if typing and streamer is None:
+            if typing:
                 await bot.send_chat_action(chat_id, ChatAction.TYPING)
-            reply = await get_agent().respond(request, on_delta=streamer.push if streamer else None)
+            reply = await get_agent().respond(request)
         except Exception:  # noqa: BLE001 — бот не должен падать из-за одного сообщения
             log.exception("agent failed in chat %s", chat_id)
             await message.reply("Что-то сломалось на моей стороне. Попробуй ещё раз через минуту.")
@@ -360,7 +310,23 @@ async def answer_with_agent(
 
     if not reply.text:
         return None
-    await send_long(message, reply.text, rich=rich)
+
+    parts = (
+        split_reply(reply.text, settings.multi_message_max)
+        if settings.multi_message and mode != "comment"
+        else [reply.text]
+    )
+    for index, part in enumerate(parts):
+        if index:
+            # живая пауза между репликами: человек не отправляет их одним пакетом
+            await asyncio.sleep(max(0.0, settings.multi_message_pause * random.uniform(0.7, 1.3)))
+            if typing:
+                try:
+                    await bot.send_chat_action(chat_id, ChatAction.TYPING)
+                except Exception:  # noqa: BLE001
+                    pass
+        long_part = len(part) > settings.rich_min_chars
+        await send_long(message, part, rich=(rich if long_part else False), as_reply=index == 0)
     await maybe_reflect(chat_id, message.chat.title)
     return reply.text
 

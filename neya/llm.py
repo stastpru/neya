@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any, Sequence
 
 from openai import (
     APIConnectionError,
@@ -18,19 +18,6 @@ from openai import (
 from neya.config import get_settings
 
 log = logging.getLogger(__name__)
-
-
-@dataclass
-class StreamToolCall:
-    """Фрагменты tool-call из стрима, приведённые к форме openai: tc.function.name."""
-
-    id: str = ""
-    name: str = ""
-    arguments: str = ""
-
-    @property
-    def function(self) -> "StreamToolCall":
-        return self
 
 
 @dataclass
@@ -59,8 +46,6 @@ class LLMClient:
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
         self.calls = 0
-        # None = ещё не пробовали, False = провайдер не поддерживает stream_options
-        self._usage_stream: bool | None = None
 
     async def chat(
         self,
@@ -118,107 +103,6 @@ class LLMClient:
     async def complete(self, messages: list[dict], *, model: str | None = None, max_tokens: int = 300) -> str:
         result = await self.chat(messages, model=model or self._settings.summary_model, max_tokens=max_tokens, temperature=0.3)
         return result.text
-
-    async def stream_chat(
-        self,
-        messages: list[dict],
-        *,
-        on_delta: Callable[[str], Awaitable[None]] | None = None,
-        tools: list[dict] | None = None,
-        model: str | None = None,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-        tool_choice: str | None = None,
-    ) -> LLMResult:
-        """Стриминг ответа. on_delta получает накопленный текст целиком.
-
-        Токены считаем, если сервер отдаёт usage в потоке; используем
-        include_usage один раз и при отказе провайдера молча работаем без него.
-        """
-        settings = self._settings
-        kwargs: dict[str, Any] = {
-            "model": model or settings.llm_model,
-            "messages": messages,
-            "max_tokens": max_tokens or settings.llm_max_tokens,
-            "temperature": settings.llm_temperature if temperature is None else temperature,
-            "stream": True,
-        }
-        if tools:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = tool_choice or "auto"
-
-        last_error: Exception | None = None
-        for attempt in range(3):
-            parts: list[str] = []
-            tool_acc: dict[int, dict] = {}
-            prompt_tokens = 0
-            completion_tokens = 0
-            try:
-                stream = await self._open_stream(kwargs)
-                async for chunk in stream:
-                    usage = getattr(chunk, "usage", None)
-                    if usage:
-                        prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
-                        completion_tokens = getattr(usage, "completion_tokens", 0) or 0
-                    choices = getattr(chunk, "choices", None) or []
-                    if not choices:
-                        continue
-                    delta = getattr(choices[0], "delta", None)
-                    if delta is None:
-                        continue
-                    content = getattr(delta, "content", None)
-                    if content:
-                        parts.append(content)
-                        if on_delta is not None:
-                            await on_delta("".join(parts))
-                    for tc in getattr(delta, "tool_calls", None) or []:
-                        slot = tool_acc.setdefault(
-                            getattr(tc, "index", 0) or 0, {"id": "", "name": "", "arguments": ""}
-                        )
-                        if getattr(tc, "id", None):
-                            slot["id"] = tc.id
-                        fn = getattr(tc, "function", None)
-                        if fn is not None:
-                            if getattr(fn, "name", None):
-                                slot["name"] = fn.name
-                            if getattr(fn, "arguments", None):
-                                slot["arguments"] += fn.arguments
-                self.calls += 1
-                self.total_prompt_tokens += prompt_tokens
-                self.total_completion_tokens += completion_tokens
-                return LLMResult(
-                    text="".join(parts).strip(),
-                    tool_calls=[StreamToolCall(**slot) for slot in tool_acc.values() if slot["name"]],
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                )
-            except (APITimeoutError, APIConnectionError, RateLimitError) as exc:
-                last_error = exc
-                delay = 1.5 * (2**attempt)
-                log.warning("LLM stream недоступен (%s), повтор через %.1fs", type(exc).__name__, delay)
-                await asyncio.sleep(delay)
-            except APIStatusError as exc:
-                last_error = exc
-                if exc.status_code in (429, 500, 502, 503, 504):
-                    await asyncio.sleep(1.5 * (2**attempt))
-                    continue
-                raise LLMError(f"LLM вернул {exc.status_code}: {exc.message}") from exc
-            except LLMError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise LLMError(str(exc)) from exc
-        raise LLMError(f"LLM недоступен: {last_error}")
-
-    async def _open_stream(self, kwargs: dict):
-        """Открыть стрим; include_usage включаем только если провайдер не против."""
-        if self._usage_stream is not False:
-            try:
-                return await self._client.chat.completions.create(
-                    stream_options={"include_usage": True}, **kwargs
-                )
-            except Exception:  # noqa: BLE001 — провайдер не знает stream_options
-                self._usage_stream = False
-        return await self._client.chat.completions.create(**kwargs)
 
     @property
     def usage_summary(self) -> dict:

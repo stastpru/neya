@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 os.environ.setdefault("BOT_TOKEN", "123:TEST")
 os.environ.setdefault("LLM_API_KEY", "sk-test")
+os.environ.setdefault("ADMIN_IDS", "1001,1002")
 os.environ["ADMIN_PASSWORD"] = "smoke-pass"
 os.environ["ADMIN_PORT"] = "8099"
 os.environ["DB_URL"] = f"sqlite+aiosqlite:///{tempfile.gettempdir()}/neya_smoke.db"
@@ -51,16 +52,6 @@ class FakeLLM:
             prompt_tokens=120,
             completion_tokens=30,
         )
-
-    async def stream_chat(self, messages, *, on_delta=None, **kwargs):
-        """Эмулируем поток: отдаём текст кусками и возвращаем тот же результат."""
-        result = await self.chat(messages, **kwargs)
-        if on_delta is not None and result.text:
-            step = max(1, len(result.text) // 4)
-            for index in range(step, len(result.text), step):
-                await on_delta(result.text[:index])
-            await on_delta(result.text)
-        return result
 
     async def complete(self, messages, **kwargs):
         return "около | тестовый чат с доброй атмосферой\nчеловек | любит кофе по утрам"
@@ -341,7 +332,45 @@ async def test_net_skills_offline() -> None:
     check("Нужен путь" in empty, "github_api без пути подсказывает формат")
 
 
-async def test_streaming_and_rich() -> None:
+async def test_multi_message_and_contact() -> None:
+    """Разбивка ответа на сообщения и передача сообщений админам (без Telegram)."""
+    from neya.config import get_settings
+    from neya.multimsg import MARKER, split_reply, strip_markers
+    from neya.skills.base import SkillContext, registry
+
+    check(split_reply("одна мысль") == ["одна мысль"], "обычный ответ остаётся одним сообщением")
+    parts = split_reply(f"привет{MARKER}как дела{MARKER}я тут рядом")
+    check(len(parts) == 3 and parts[0] == "привет", "маркер делит ответ на три сообщения")
+    check(strip_markers(f"a{MARKER}b") == "a b", "маркер вычищается из истории")
+    check(len(split_reply("1[[msg]]2[[msg]]3[[msg]]4[[msg]]5", max_parts=3)) == 3, "лишние части склеиваются")
+
+    class FakeBot:
+        def __init__(self) -> None:
+            self.sent: list[tuple[int, str]] = []
+
+        async def send_message(self, chat_id, text, **kwargs):
+            self.sent.append((chat_id, text))
+
+    fake = FakeBot()
+    ctx = SkillContext(chat_id=-1001, user_id=555, chat_kind="group", chat_title="Тест", bot=fake)
+    answer = await registry.call("contact_admin", ctx, {"text": "Прошу разбан, я не спамер"})
+    check(len(fake.sent) == len(get_settings().admin_ids), "сообщение ушло каждому админу из env")
+    check("555" in fake.sent[0][1] and "разбан" in fake.sent[0][1], "админ видит автора и суть")
+    check("Передала" in answer, "модель получает подтверждение доставки")
+
+    again = await registry.call("contact_admin", ctx, {"text": "и ещё раз"})
+    check("Слишком часто" in again, "кулдаун не даёт спамить админов")
+
+    empty = await registry.call("contact_admin", SkillContext(chat_id=1, user_id=9), {"text": "  "})
+    check("пустое" in empty.lower(), "пустое сообщение не передаётся")
+
+    no_bot = await registry.call(
+        "contact_admin", SkillContext(chat_id=1, user_id=777), {"text": "тест без бота"}
+    )
+    check("нет доступа" in no_bot, "без бота скилл честно сообщает об ошибке")
+
+
+async def test_rich_messages() -> None:
     from neya.richtext import build_rich_message, looks_rich
 
     check(build_rich_message("## Заголовок\n\n- пункт") is not None, "rich-сообщение собирается из markdown")
@@ -349,19 +378,6 @@ async def test_streaming_and_rich() -> None:
     check(looks_rich("```python\nprint(1)\n```"), "блок кода распознаётся как rich")
     check(looks_rich("а" * 400), "длинный текст уходит rich-сообщением")
     check(not looks_rich("короткая фраза"), "короткая фраза остаётся обычным сообщением")
-
-    agent = Agent(llm=FakeLLM())
-    deltas: list[str] = []
-
-    async def on_delta(text: str) -> None:
-        deltas.append(text)
-
-    reply = await agent.respond(
-        AgentRequest(chat_id=-100500, text="расскажи про стрим", user_id=111, mode="private"),
-        on_delta=on_delta,
-    )
-    check(len(deltas) >= 2, f"стриминг отдаёт текст частями: {len(deltas)}")
-    check(deltas[-1] == reply.text, "последний кусок стрима совпадает с финальным ответом")
 
 
 async def main() -> None:
@@ -372,7 +388,8 @@ async def main() -> None:
     await test_group_logic()
     await test_context_modes()
     await test_net_skills_offline()
-    await test_streaming_and_rich()
+    await test_multi_message_and_contact()
+    await test_rich_messages()
     await test_admin_panel()
     await shutdown_skills()
     await dispose_db()
