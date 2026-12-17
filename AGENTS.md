@@ -16,5 +16,6 @@
 
 ## Расширение
 - Новый скилл: файл в `local_skills/` с `@skill(...)` из `neya.skills` — подхватывается при старте.
+- `local_skills/minecraft.py` — скилл `minecraft_status`: пинг `threadcraft.mristr.fun:25565` через SLP (чистый asyncio+struct). Сервер отвечает только на handshake с protocol `-1` («любая версия»), с конкретной версией молчит — отсюда `PROTOCOL_ATTEMPTS = (-1, 765)`. Тесты: `scripts/test_minecraft.py` (фейковый сервер), `scripts/ping_real.py` (вживую), `scripts/check_skills.py` (загрузка ядром).
 - MCP: `mcp.json` → `{"servers": {"name": {"command": ..., "args": [...]}}}`, инструменты регистрируются как `mcp_<server>_<tool>`.
 - Промпт/характер: `neya/prompt.py`; бюджет токенов: переменные `HISTORY_MAX_MESSAGES`, `CONTEXT_CHAR_BUDGET`, `MEMORY_TOP_K`, `REFLECT_EVERY`.
