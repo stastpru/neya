@@ -19,6 +19,7 @@ from neya.handlers.common import (
     extract_text,
     is_admin,
     register_activity,
+    save_context_message,
 )
 from neya.limits import check_user
 from neya.memory import forget_chat, remember
@@ -121,10 +122,11 @@ async def group_message(message: Message) -> None:
 
     addressed = is_addressed(message)
     if not addressed:
-        if len(text) < MIN_RANDOM_LEN:
-            return
-        chance = await reply_chance(message.chat.id)
+        chance = await reply_chance(message.chat.id) if len(text) >= MIN_RANDOM_LEN else 0.0
         if chance <= 0 or random.random() > chance:
+            # не отвечаем, но разговор запоминаем — иначе случайная реплика
+            # рождается без понимания, о чём вообще болтают
+            await save_context_message(message, text)
             return
         await answer_with_agent(
             message,

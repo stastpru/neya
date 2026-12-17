@@ -107,6 +107,31 @@ async def register_activity(message: Message) -> None:
         log.exception("register_activity failed for chat %s", chat.id)
 
 
+async def save_context_message(message: Message, text: str) -> None:
+    """Пассивный контекст: обычная реплика в чате попадает в историю.
+
+    Без этого Нея «слышала» только обращения к себе, и случайная реплика
+    или комментарий рождались без знания, о чём вообще разговор.
+    """
+    settings = get_settings()
+    if not settings.passive_context:
+        return
+    text = " ".join((text or "").split())
+    if not text:
+        return
+    user = message.from_user
+    try:
+        await repo.add_message(
+            message.chat.id,
+            "user",
+            text[: settings.passive_context_chars],
+            user_id=user.id if user is not None else None,
+            name=user_label(message) if user is not None else None,
+        )
+    except Exception:  # noqa: BLE001 — контекст не критичен для ответа
+        log.exception("save_context_message failed for chat %s", message.chat.id)
+
+
 async def _send_rich(message: Message, text: str) -> Message | None:
     """Отправить rich-сообщение (markdown). None — если Telegram такой не принял."""
     rich = build_rich_message(text)
@@ -263,6 +288,9 @@ async def answer_with_agent(
     typing: bool = True,
     stream: bool = False,
     rich: bool | None = None,
+    history_text: str | None = None,
+    history_name: str | None = None,
+    save_history: bool = True,
 ) -> str | None:
     """Единая точка: лимиты → агент → ответ. Возвращает текст ответа или None."""
     bot: Bot = message.bot
@@ -312,6 +340,9 @@ async def answer_with_agent(
         extra_persona=await _chat_persona(chat_id),
         use_history=use_history,
         use_tools=use_tools,
+        history_text=history_text,
+        history_name=history_name,
+        save_history=save_history,
     )
 
     async with chat_lock(chat_id):

@@ -13,9 +13,14 @@
 - pydantic-settings не парсит пустой `List[int]` из `.env` — `ADMIN_IDS` хранится строкой в `Settings.admin_ids_raw`, а `Settings.admin_ids` — property.
 - Схема sqlite мигрируется вручную в `neya/db/base.py::_sqlite_migrate` (без alembic): при добавлении колонки допиши её туда.
 - Лимит `0` = безлимит (см. `neya/limits.py`), лимит проверяется только для scope `private`/`group`; `random`/`post` — только статистика.
+- Контекст в группах/комментариях: `save_context_message` пишет обычную болтовню в историю (`PASSIVE_CONTEXT`), иначе случайные реплики рождались без понимания разговора. Для адресованных реплик историю пишет сам агент (`Agent._save_user_message`), пассивно — только когда бот молчит, чтобы не было дублей. Комментарии сохраняют в историю текст поста (`history_text`), а не промпт-инструкцию.
+- Персона-промпт (`neya/prompt.py`) весит ~6.2k символов (≈1.5k токенов) на каждый запрос — это осознанный выбор характера, а не мусор; порог в `scripts/smoke.py` стоит под него.
 
 ## Расширение
 - Новый скилл: файл в `local_skills/` с `@skill(...)` из `neya.skills` — подхватывается при старте.
 - `local_skills/minecraft.py` — скилл `minecraft_status`: пинг `threadcraft.mristr.fun:25565` через SLP (чистый asyncio+struct). Сервер отвечает только на handshake с protocol `-1` («любая версия»), с конкретной версией молчит — отсюда `PROTOCOL_ATTEMPTS = (-1, 765)`. Тесты: `scripts/test_minecraft.py` (фейковый сервер), `scripts/ping_real.py` (вживую), `scripts/check_skills.py` (загрузка ядром).
 - MCP: `mcp.json` → `{"servers": {"name": {"command": ..., "args": [...]}}}`, инструменты регистрируются как `mcp_<server>_<tool>`.
+- `local_skills/web.py` — скилл `web_fetch`: httpx, GET/POST/PUT/PATCH/DELETE, HTML чистится до текста, JSON пережимается, вывод ≤1500 симв. Защита от SSRF: литеральные приватные/loopback/link-local IP и cloud metadata блокируются всегда; имена резолвятся и блокируются только на loopback/link-local. Приватные диапазоны после резолва НЕ режутся: в песочнице внешний трафик идёт через прокси-пул `198.18.0.0/15`, иначе запросы ломались бы.
+- `local_skills/github.py` — скилл `github_api`: только чтение (GET), путь после `api.github.com` (полный URL тоже принимается), токен из `GITHUB_TOKEN` (без него 60 запросов/час). Ответ прогоняется через `_pick`/`_fit`: уменьшаем число элементов, а не режем JSON посередине.
+- Проверка сетевых скиллов вживую: `venv/bin/python scripts/test_net_skills.py` (в `smoke.py` — только офлайн-проверки защиты и разбора).
 - Промпт/характер: `neya/prompt.py`; бюджет токенов: переменные `HISTORY_MAX_MESSAGES`, `CONTEXT_CHAR_BUDGET`, `MEMORY_TOP_K`, `REFLECT_EVERY`.

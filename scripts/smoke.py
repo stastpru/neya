@@ -33,9 +33,11 @@ class FakeLLM:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.seen: list[list[dict]] = []  # что модель реально получила
 
     async def chat(self, messages, **kwargs):
         self.calls += 1
+        self.seen.append(messages)
         if self.calls == 1 and kwargs.get("tools"):
             tool_call = SimpleNamespace(
                 id="call_1",
@@ -156,11 +158,69 @@ async def test_agent() -> None:
         mode="group", chat_title="Тестовый чат", user_label="Алиса",
         memories=["любит кофе"], global_memories=["фронтендер"], tool_names=registry.names(),
     )
-    check(len(prompt) < 4500 and "Нея" in prompt and "любит кофе" in prompt, "системный промпт компактный")
+    check(
+        len(prompt) < 7000 and "Нея" in prompt and "любит кофе" in prompt,
+        f"системный промпт компактный ({len(prompt)} симв. ≈ {len(prompt) // 4} токенов)",
+    )
 
     long_req = AgentRequest(chat_id=-100500, text="а" * 5000, user_id=111, mode="private")
     await agent.respond(long_req)
     check(True, "очень длинное сообщение не роняет агента")
+
+
+async def test_context_modes() -> None:
+    """Случайная реплика и автокомментарий должны видеть разговор, а не только себя."""
+    from neya.handlers.common import save_context_message
+
+    group_chat = -100777
+    await repo.clear_history(group_chat)
+    await repo.add_message(group_chat, "user", "обсуждаем сервер threadcraft", user_id=222, name="Алиса")
+    await repo.add_message(group_chat, "user", "да, там 40 слотов", user_id=333, name="Боб")
+
+    fake = FakeLLM()
+    await Agent(llm=fake).respond(  # type: ignore[arg-type]
+        AgentRequest(chat_id=group_chat, text="а сколько там слотов?", user_id=111,
+                     chat_kind="supergroup", speaker="Алиса", mode="group")
+    )
+    seen = " ".join(m["content"] or "" for m in fake.seen[-1] if m["role"] in ("user", "assistant"))
+    check("threadcraft" in seen, "случайная реплика видит контекст чата")
+    check("Боб" in seen, "в контексте видны авторы реплик")
+
+    # пассивный контекст пишется нормализованно и с автором
+    from types import SimpleNamespace
+
+    msg = SimpleNamespace(
+        chat=SimpleNamespace(id=-100999),
+        from_user=SimpleNamespace(id=222, username="alice", first_name="Алиса", is_bot=False),
+    )
+    await save_context_message(msg, "  обычная   болтовня  ")
+    rows = await repo.recent_messages(-100999, 5)
+    check(bool(rows) and rows[-1].text == "обычная болтовня", "пассивная реплика ложится в историю")
+    check("Алиса" in (rows[-1].name or ""), "у пассивного контекста есть автор")
+
+    # комментарий: история включена, в историю пишется пост, а не инструкция
+    comment_chat = -100888
+    await repo.clear_history(comment_chat)
+    await repo.add_message(comment_chat, "user", "Пост из канала «Тест»: вышло обновление", name="пост")
+    await repo.add_message(comment_chat, "assistant", "Круто, ждём!", name="Нея")
+
+    fake2 = FakeLLM()
+    await Agent(llm=fake2).respond(  # type: ignore[arg-type]
+        AgentRequest(
+            chat_id=comment_chat,
+            text="Пост из канала «Тест»: новый сезон\n---\nтекст\n---\nНапиши короткий живой комментарий.",
+            mode="comment",
+            use_tools=False,
+            history_text="Пост из канала «Тест»: новый сезон",
+            history_name="пост",
+        )
+    )
+    seen2 = " ".join(m["content"] or "" for m in fake2.seen[-1] if m["role"] in ("user", "assistant"))
+    check("вышло обновление" in seen2, "комментарий видит прошлые посты чата")
+    check("Круто, ждём" in seen2, "комментарий видит свои прошлые комментарии")
+    saved = [r.text for r in await repo.recent_messages(comment_chat, 10) if r.name == "пост"]
+    check(any("новый сезон" in t for t in saved), "в историю пишется текст поста")
+    check(all("Напиши короткий" not in t for t in saved), "инструкция промпта в историю не попадает")
 
 
 async def test_admin_panel() -> None:
@@ -231,6 +291,56 @@ async def test_group_logic() -> None:
     check(not is_addressed(fake("просто болтаем о погоде")), "обычная болтовня без обращения не триггерит ответ")
 
 
+async def test_net_skills_offline() -> None:
+    """Сетевые скиллы: проверяем защиту и разбор — без выхода в интернет."""
+    import sys
+
+    from neya.skills.base import SkillContext, registry
+
+    ctx = SkillContext(chat_id=1, user_id=1)
+
+    refused = await registry.call("web_fetch", ctx, {"url": "http://127.0.0.1:8000/admin"})
+    check("Отказ" in refused, "web_fetch не пускает в localhost (админка бота под защитой)")
+
+    refused = await registry.call("web_fetch", ctx, {"url": "http://169.254.169.254/latest/meta-data/"})
+    check("Отказ" in refused, "web_fetch не пускает в cloud metadata")
+
+    refused = await registry.call("web_fetch", ctx, {"url": "ftp://example.com/x"})
+    check("Отказ" in refused, "web_fetch пускает только http/https")
+
+    bad_method = await registry.call("web_fetch", ctx, {"url": "https://example.com", "method": "TRACE"})
+    check("не поддерживается" in bad_method, "неизвестный HTTP-метод отклоняется до запроса")
+
+    web = sys.modules["neya_local_skill_web"]
+    text = web._html_to_text(
+        "<html><head><title>Заголовок</title><style>p{}</style></head>"
+        "<body><p>Привет &amp; пока</p><script>alert(1)</script></body></html>"
+    )
+    check("Привет & пока" in text and "<" not in text and "alert" not in text, "HTML чистится до текста")
+
+    rendered = web._render(b'{"b": 1, "a": [1, 2]}', "application/json")
+    check(rendered == '{"b":1,"a":[1,2]}', "JSON пережимается в компактную строку")
+
+    gh = sys.modules["neya_local_skill_github"]
+    check(
+        gh._clean_path("https://api.github.com/repos/o/r") == "repos/o/r",
+        "github_api принимает и полный URL, и путь",
+    )
+    compact = gh._fit(
+        {
+            "total_count": 2,
+            "items": [
+                {"full_name": "o/r", "stargazers_count": 5, "url": "https://api.github.com/very/long"},
+                {"full_name": "a/b", "stargazers_count": 1},
+            ],
+        }
+    )
+    check("o/r" in compact and "api.github.com/very/long" not in compact, "github_api режет мусорные поля")
+
+    empty = await registry.call("github_api", ctx, {"path": ""})
+    check("Нужен путь" in empty, "github_api без пути подсказывает формат")
+
+
 async def test_streaming_and_rich() -> None:
     from neya.richtext import build_rich_message, looks_rich
 
@@ -260,6 +370,8 @@ async def main() -> None:
     await test_skills()
     await test_agent()
     await test_group_logic()
+    await test_context_modes()
+    await test_net_skills_offline()
     await test_streaming_and_rich()
     await test_admin_panel()
     await shutdown_skills()

@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     memory_top_k: int = 6
     global_memory_enabled: bool = True
     reflect_every: int = 14
+    # Пассивный контекст: обычная болтовня в группах/комментариях сохраняется в историю,
+    # чтобы случайные реплики и комментарии понимали, о чём речь.
+    passive_context: bool = True
+    passive_context_chars: int = 400
+    comment_history_messages: int = 8
+    comment_char_budget: int = 2200
 
     # Лимиты
     default_daily_limit: int = 20
@@ -52,6 +58,12 @@ class Settings(BaseSettings):
     stream_interval: float = 1.0
     rich_messages: bool = True
     rich_min_chars: int = 320
+
+    # Сетевые скиллы: web_fetch и github_api
+    web_timeout: int = 15
+    web_max_bytes: int = 2_000_000
+    github_token: str = ""
+    github_api_base: str = "https://api.github.com"
 
     @property
     def telegram_base_url(self) -> str:

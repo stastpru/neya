@@ -4,7 +4,7 @@
 * история ограничена HISTORY_MAX_MESSAGES и CONTEXT_CHAR_BUDGET;
 * память — не больше нескольких коротких фактов;
 * инструментов не больше MAX_TOOL_ROUNDS кругов, аргументы/результаты обрезаются;
-* в режиме комментария инструменты и история не подключаются вовсе.
+* в режиме комментария история короче (COMMENT_HISTORY_MESSAGES), инструменты не подключаются.
 """
 
 from __future__ import annotations
@@ -48,6 +48,12 @@ class AgentRequest:
     extra_persona: str | None = None
     use_history: bool = True
     use_tools: bool = True
+    # что положить в историю именно за этот ход (по умолчанию — сам текст запроса);
+    # нужно комментариям: в промпт уходит инструкция, а в историю — сам пост
+    history_text: str | None = None
+    history_name: str | None = None
+    # не писать этот ход в историю (повторно уже сохранён пассивным контекстом)
+    save_history: bool = True
 
 
 @dataclass
@@ -86,8 +92,10 @@ class Agent:
         )
 
         messages: list[dict] = [{"role": "system", "content": system_prompt}]
-        if req.use_history and req.mode != "comment":
-            messages.extend(await self._history(req, settings.context_char_budget))
+        if req.use_history:
+            budget = settings.comment_char_budget if req.mode == "comment" else settings.context_char_budget
+            limit = settings.comment_history_messages if req.mode == "comment" else settings.history_max_messages
+            messages.extend(await self._history(req, budget, limit))
 
         user_text = build_user_message(req.text, speaker=req.speaker if req.mode != "private" else None,
                                        reply_to=req.reply_to)
@@ -167,9 +175,9 @@ class Agent:
             text=text, tool_calls=calls, prompt_tokens=total_prompt, completion_tokens=total_completion
         )
 
-    async def _history(self, req: AgentRequest, char_budget: int) -> list[dict]:
+    async def _history(self, req: AgentRequest, char_budget: int, limit: int | None = None) -> list[dict]:
         settings = get_settings()
-        rows = await repo.recent_messages(req.chat_id, settings.history_max_messages)
+        rows = await repo.recent_messages(req.chat_id, limit or settings.history_max_messages)
         out: list[dict] = []
         used = 0
         for row in reversed(rows):  # идём от свежих, чтобы бюджет уходил на актуальное
@@ -192,10 +200,13 @@ class Agent:
         return out
 
     async def _save_user_message(self, req: AgentRequest, text: str) -> None:
-        if req.mode == "comment":
+        if not req.save_history:
             return
-        name = req.speaker if req.mode != "private" else None
-        await repo.add_message(req.chat_id, "user", text, user_id=req.user_id, name=name)
+        stored = (req.history_text or text).strip()
+        if not stored:
+            return
+        name = req.history_name or (req.speaker if req.mode != "private" else None)
+        await repo.add_message(req.chat_id, "user", stored, user_id=req.user_id, name=name)
 
 
 def budget_user(req: AgentRequest) -> int:

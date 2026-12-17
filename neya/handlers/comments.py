@@ -40,8 +40,9 @@ async def comment_on_post(message: Message) -> None:
         return
 
     channel = message.sender_chat.title if message.sender_chat else "канал"
+    body = text[:2500]
     prompt = (
-        f"Пост из канала «{channel}»:\n---\n{text[:2500]}\n---\n"
+        f"Пост из канала «{channel}»:\n---\n{body}\n---\n"
         "Напиши короткий живой комментарий к этому посту (1–2 предложения)."
     )
     await answer_with_agent(
@@ -49,9 +50,11 @@ async def comment_on_post(message: Message) -> None:
         mode="comment",
         scope="post",  # без лимита
         text=prompt,
-        use_history=False,
+        use_history=True,  # видеть прошлые посты и свои комментарии в этом чате
         use_tools=False,
         typing=False,
+        history_text=f"Пост из канала «{channel}»: {text[:600]}",
+        history_name="пост",
     )
 
 
